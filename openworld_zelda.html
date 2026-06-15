@@ -1,0 +1,1755 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>迷雾大陆 - Mist Continent</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+body { background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
+#info { position: fixed; bottom: 4px; color: #666; font-family: monospace; font-size: 11px; text-align: center; }
+/* 手机触控 */
+#touch-controls { display: none; position: fixed; bottom: 0; left: 0; right: 0; height: 140px; pointer-events: none; z-index: 100; }
+#touch-controls.active { display: flex; justify-content: space-between; align-items: flex-end; padding: 0 16px 16px; }
+.dpad { position: relative; width: 126px; height: 126px; pointer-events: auto; }
+.dpad-btn { position: absolute; width: 40px; height: 40px; background: rgba(255,255,255,0.15); border: 2px solid rgba(255,255,255,0.3); border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 20px; color: rgba(255,255,255,0.6); }
+.dpad-btn.pressed { background: rgba(255,255,255,0.35); }
+.dpad-btn.up { top: 0; left: 43px; }
+.dpad-btn.down { bottom: 0; left: 43px; }
+.dpad-btn.left { top: 43px; left: 0; }
+.dpad-btn.right { top: 43px; right: 0; }
+.action-btns { display: flex; gap: 10px; align-items: flex-end; pointer-events: auto; }
+.act-btn { width: 48px; height: 48px; background: rgba(255,255,255,0.15); border: 2px solid rgba(255,255,255,0.3); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold; color: rgba(255,255,255,0.7); font-family: monospace; }
+.act-btn.pressed { background: rgba(255,255,255,0.35); }
+.act-btn.atk { width: 58px; height: 58px; background: rgba(255,80,80,0.2); border-color: rgba(255,80,80,0.4); }
+.act-btn.atk.pressed { background: rgba(255,80,80,0.45); }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="touch-controls">
+  <div class="dpad">
+    <div class="dpad-btn up" data-key="w">▲</div>
+    <div class="dpad-btn down" data-key="s">▼</div>
+    <div class="dpad-btn left" data-key="a">◀</div>
+    <div class="dpad-btn right" data-key="d">▶</div>
+  </div>
+  <div class="action-btns">
+    <div class="act-btn" data-key="e">E</div>
+    <div class="act-btn" data-key="i">I</div>
+    <div class="act-btn atk" data-key=" ">ATK</div>
+  </div>
+</div>
+<div id="info">WASD/方向键 移动 | 空格 攻击 | E 互动 | I 背包 | Q 退出到标题</div>
+<script>
+// ============================================================
+//  迷雾大陆 Mist Continent - 塞尔达风格开放世界冒险
+// ============================================================
+
+const TILE = 16, SCALE = 3, TS = TILE * SCALE;
+const MAP_W = 60, MAP_H = 60;
+
+// 响应式视口：手机端减少可视瓦片数以匹配屏幕比例
+const isMobile = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+const VIEW_TW = isMobile ? Math.max(10, Math.min(20, Math.ceil(window.innerWidth / TS))) : 20;
+const _availH = isMobile ? (Math.max(window.innerWidth, window.innerHeight) - 0) : 9999;
+const VIEW_TH = isMobile ? Math.max(8, Math.min(15, Math.ceil(_availH / TS) - 1)) : 15;
+const VIEW_W = VIEW_TW * TS;
+const VIEW_H = VIEW_TH * TS;
+const HUD_H = isMobile ? 36 : 56;
+const GAME_H = VIEW_H + HUD_H;
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+canvas.width = VIEW_W;
+canvas.height = GAME_H;
+ctx.imageSmoothingEnabled = false;
+
+// ===================== 响应式缩放 =====================
+
+function resizeCanvas() {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const controlsH = isMobile ? 140 : 0;
+  const availH = vh - controlsH;
+  const scaleX = vw / VIEW_W;
+  const scaleY = availH / GAME_H;
+  const scale = Math.min(scaleX, scaleY);
+  canvas.style.width = Math.floor(VIEW_W * scale) + 'px';
+  canvas.style.height = Math.floor(GAME_H * scale) + 'px';
+}
+window.addEventListener('resize', resizeCanvas);
+window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 200));
+resizeCanvas();
+
+if (isMobile) {
+  document.getElementById('touch-controls').classList.add('active');
+  document.getElementById('info').style.display = 'none';
+}
+
+// ===================== 输入处理 =====================
+
+const keys = {};
+const justPressed = {};
+window.addEventListener('keydown', e => {
+  const k = e.key === ' ' ? ' ' : e.key.toLowerCase();
+  if (!keys[k]) justPressed[k] = true;
+  keys[k] = true;
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase()) || 'wasdeiq'.includes(k)) {
+    e.preventDefault();
+  }
+});
+window.addEventListener('keyup', e => {
+  const k = e.key === ' ' ? ' ' : e.key.toLowerCase();
+  keys[k] = false;
+});
+window.addEventListener('click', () => { window.focus(); });
+window.focus();
+
+// ===================== 触屏控制 =====================
+
+function setupTouchControls() {
+  const touchEl = document.getElementById('touch-controls');
+  const allBtns = touchEl.querySelectorAll('[data-key]');
+
+  allBtns.forEach(btn => {
+    const key = btn.dataset.key;
+
+    btn.addEventListener('touchstart', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      btn.classList.add('pressed');
+      if (!keys[key]) justPressed[key] = true;
+      keys[key] = true;
+    }, { passive: false });
+
+    btn.addEventListener('touchend', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      btn.classList.remove('pressed');
+      keys[key] = false;
+    }, { passive: false });
+
+    btn.addEventListener('touchcancel', e => {
+      btn.classList.remove('pressed');
+      keys[key] = false;
+    });
+  });
+
+  // 阻止画布和页面的触控默认行为
+  canvas.addEventListener('touchstart', e => e.preventDefault(), { passive: false });
+  canvas.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+  document.addEventListener('touchmove', e => { if (e.target === document.body) e.preventDefault(); }, { passive: false });
+}
+
+if (isMobile) setupTouchControls();
+
+function isPressed(k) { return !!keys[k]; }
+function wasJustPressed(k) { if (justPressed[k]) { justPressed[k] = false; return true; } return false; }
+function clearJustPressed() { for (const k in justPressed) justPressed[k] = false; }
+
+// ===================== 调色板 =====================
+const PAL = {
+  '.': null,        // 透明
+  'G': '#00a800',   // 深绿
+  'g': '#58d854',   // 浅绿
+  'Y': '#f8d878',   // 黄
+  'y': '#f8b800',   // 深黄
+  'B': '#3cbcfc',   // 蓝
+  'b': '#0078f8',   // 深蓝
+  'W': '#fcfcfc',   // 白
+  'K': '#000000',   // 黑
+  'R': '#e40058',   // 红
+  'r': '#a81000',   // 深红
+  'S': '#f8b878',   // 皮肤
+  's': '#c87848',   // 深肤
+  'H': '#7c3800',   // 棕发
+  'h': '#502000',   // 深棕
+  'T': '#00a844',   // 绿衣
+  't': '#005800',   // 深绿衣
+  'P': '#d888f8',   // 紫
+  'p': '#6844fc',   // 深紫
+  'O': '#f87858',   // 橙
+  'o': '#c84800',   // 深橙
+  'M': '#a8a8a8',   // 灰
+  'm': '#585858',   // 深灰
+  'L': '#885818',   // 皮革
+  'l': '#503000',   // 深皮革
+  'C': '#00e8d8',   // 青
+  'c': '#008888',   // 深青
+  'F': '#f8f8f8',   // 亮白
+  'D': '#383838',   // 暗灰
+  'E': '#b8b8b8',   // 浅灰
+};
+
+// ===================== 精灵数据 =====================
+
+const SPRITES = {};
+
+// 玩家 - 面朝下
+SPRITES.player_down = [
+  '................',
+  '.....GGGGGG.....',
+  '....GGGGGGGG....',
+  '....HHHHHHHH....',
+  '....HKSSSSKH....',
+  '....HSSSSSSH....',
+  '.....SSSSSS.....',
+  '.....SKKSS......',
+  '....TTTTTTTT....',
+  '...STTTTTTTTS...',
+  '...STTTTTTTTS...',
+  '...STTTTTTTTS...',
+  '....TTTTTTTT....',
+  '....LL..LL......',
+  '....LL..LL......',
+  '....hh..hh......',
+];
+
+// 玩家 - 面朝上
+SPRITES.player_up = [
+  '................',
+  '.....GGGGGG.....',
+  '....GGGGGGGG....',
+  '....HHHHHHHH....',
+  '....HHHHHHHH....',
+  '....HHHHHHHH....',
+  '.....HHHHHH.....',
+  '................',
+  '....TTTTTTTT....',
+  '...STTTTTTTTS...',
+  '...STTTTTTTTS...',
+  '...STTTTTTTTS...',
+  '....TTTTTTTT....',
+  '....LL..LL......',
+  '....LL..LL......',
+  '....hh..hh......',
+];
+
+// 玩家 - 面朝左
+SPRITES.player_left = [
+  '................',
+  '.....GGGGGG.....',
+  '....GGGGGGG.....',
+  '....HHHHHHH.....',
+  '....HKSSSSH.....',
+  '....HSSSSSHH....',
+  '.....SSSSSSS....',
+  '.....SKKSSS.....',
+  '....TTTTTTTT....',
+  '...STTTTTTTTS...',
+  '...STTTTTTTTS...',
+  '...STTTTTTTTS...',
+  '....TTTTTTTT....',
+  '....LL..LL......',
+  '....LL..LL......',
+  '....hh..hh......',
+];
+
+// 玩家 - 面朝右
+SPRITES.player_right = [
+  '................',
+  '.....GGGGGG.....',
+  '.....GGGGGGG....',
+  '.....HHHHHHH....',
+  '.....HSSSSKH....',
+  '....HHSSSSSH....',
+  '....SSSSSSS.....',
+  '.....SSKKSS.....',
+  '....TTTTTTTT....',
+  '...STTTTTTTTS...',
+  '...STTTTTTTTS...',
+  '...STTTTTTTTS...',
+  '....TTTTTTTT....',
+  '....LL..LL......',
+  '....LL..LL......',
+  '....hh..hh......',
+];
+
+// 剑 - 向下
+SPRITES.sword_down = [
+  '......WW........',
+  '......WW........',
+  '......WW........',
+  '......WW........',
+  '......YY........',
+  '......YY........',
+  '......LL........',
+  '................',
+];
+
+// 剑 - 向上
+SPRITES.sword_up = [
+  '......LL........',
+  '......YY........',
+  '......YY........',
+  '......WW........',
+  '......WW........',
+  '......WW........',
+  '......WW........',
+  '................',
+];
+
+// 剑 - 向左
+SPRITES.sword_left = [
+  '................',
+  '................',
+  '..LLYYYYWWWW....',
+  '..LLYYYYWWWW....',
+  '................',
+  '................',
+  '................',
+  '................',
+];
+
+// 剑 - 向右
+SPRITES.sword_right = [
+  '................',
+  '................',
+  '....WWWWYYYYLL..',
+  '....WWWWYYYYLL..',
+  '................',
+  '................',
+  '................',
+  '................',
+];
+
+// 史莱姆
+SPRITES.slime = [
+  '................',
+  '................',
+  '................',
+  '................',
+  '....gggggg......',
+  '...gggggggg.....',
+  '..ggKgKgKgg.....',
+  '..gggggggggg....',
+  '..ggggKKgggg....',
+  '..gggggggggg....',
+  '...gggggggg.....',
+  '....gggggg......',
+  '................',
+  '................',
+  '................',
+  '................',
+];
+
+// 野狼
+SPRITES.wolf = [
+  '................',
+  '................',
+  '..mm............',
+  '..mMm...........',
+  '..mMMm..mMMm....',
+  '..mMMMMmMMMMm...',
+  '..mMMMMMMMMMMm..',
+  '..mMKMMMMMKMMm..',
+  '..mMMMMMMMMMMm..',
+  '...mMMRRRMMMm...',
+  '...mMMMMMMMMm...',
+  '....mMmMMmMm....',
+  '....mM.mm.Mm....',
+  '....mm..mm.mm...',
+  '................',
+  '................',
+];
+
+// 哥布林
+SPRITES.goblin = [
+  '................',
+  '.....GGGG.......',
+  '....GGGGGG......',
+  '....GRGGRG......',
+  '....GGGGGG......',
+  '....GGRRGG......',
+  '.....GGGG.......',
+  '....ooOOoo......',
+  '...SOOOOOOOS....',
+  '...SOOOOOOOS....',
+  '....OOOOOO......',
+  '....GG..GG......',
+  '....GG..GG......',
+  '....ss..ss......',
+  '................',
+  '................',
+];
+
+// 石像鬼
+SPRITES.gargoyle = [
+  '................',
+  '...mm....mm.....',
+  '..mMMm..mMMm....',
+  '..mMMMMMMMMm....',
+  '..mMKMMMMKMm....',
+  '..mMMMMMMMMm....',
+  '...mMMRRMMm.....',
+  '...mMMMMMMm.....',
+  '..mMMMMMMMMm....',
+  '.mMMMMMMMMMMm...',
+  '.mMMMMMMMMMMm...',
+  '..mMMMMMMMMm....',
+  '...mMm..mMm.....',
+  '...mm....mm.....',
+  '................',
+  '................',
+];
+
+// 暗影龙 (Boss)
+SPRITES.dragon = [
+  '..rr..........rr',
+  '..rRr........rRr',
+  '..rRRrrrrrrrrRRr',
+  '..rRRRRRRRRRRRRr',
+  '..rRKRRRRRRRKRRr',
+  '..rRRRRRRRRRRRRr',
+  '..rRRRRWWRRRRRRr',
+  '...rRRRRRRRRRRr.',
+  'ppppRRRRRRRRRppp',
+  'pPPpRRRRRRRRRppP',
+  '.pPpRRRRRRRRRpP.',
+  '..ppRRRRRRRRRpp.',
+  '...rRr.rRr.rRr..',
+  '...rr...rr..rr..',
+  '................',
+  '................',
+];
+
+// NPC - 长老
+SPRITES.elder = [
+  '................',
+  '.....EEEE.......',
+  '....EEEEEE......',
+  '....EEKEKE......',
+  '....EEEEEE......',
+  '....EWWEE.......',
+  '.....EEEE.......',
+  '....pppppp......',
+  '...SpppppppS....',
+  '...SpppppppS....',
+  '....pppppp......',
+  '....pp..pp......',
+  '....pp..pp......',
+  '....ss..ss......',
+  '................',
+  '................',
+];
+
+// NPC - 商人
+SPRITES.merchant = [
+  '................',
+  '.....yyyy.......',
+  '....yyyyyy......',
+  '....yKSyKS......',
+  '....SSSSSS......',
+  '....SKKSS.......',
+  '.....SSSS.......',
+  '....YYYYYY......',
+  '...SYYYYYYS.....',
+  '...SYYYYYYS.....',
+  '....YYYYYY......',
+  '....yy..yy......',
+  '....yy..yy......',
+  '....ss..ss......',
+  '................',
+  '................',
+];
+
+// NPC - 旅馆老板娘
+SPRITES.innkeeper = [
+  '................',
+  '.....HHHH.......',
+  '....HHHHHH......',
+  '....HSSHHS......',
+  '....SSSSSS......',
+  '....SSKKSS......',
+  '.....SSSS.......',
+  '....RRRRRR......',
+  '...SRRRRRRS.....',
+  '...SRRRRRRS.....',
+  '....RRRRRR......',
+  '....RR..RR......',
+  '....RR..RR......',
+  '....ss..ss......',
+  '................',
+  '................',
+];
+
+// 心 - 满
+SPRITES.heart_full = [
+  '.RR..RR.',
+  'RRRRRRRR',
+  'RRRRRRRR',
+  'RRRRRRRR',
+  '.RRRRRR.',
+  '..RRRR..',
+  '...RR...',
+  '........',
+];
+
+// 心 - 空
+SPRITES.heart_empty = [
+  '.mm..mm.',
+  'mKmmmmKm',
+  'mmmmmmmm',
+  'mmmmmmmm',
+  '.mmmmmm.',
+  '..mmmm..',
+  '...mm...',
+  '........',
+];
+
+// 药水
+SPRITES.potion = [
+  '........',
+  '..KKKK..',
+  '..KWWK..',
+  '..KKKK..',
+  '.KRRRRK.',
+  '.KRRRRK.',
+  '.KRRRRK.',
+  '..KKKK..',
+];
+
+// ===================== 地形精灵 =====================
+
+SPRITES.tile_grass = [
+  'gggggggggggggggg',
+  'gggggggggggggggg',
+  'ggGggggggggggggg',
+  'gggggggggggggggg',
+  'gggggggggGgggggg',
+  'gggggggggggggggg',
+  'gggggggggggggggg',
+  'ggGggggggggGgggg',
+  'gggggggggggggggg',
+  'gggggggggggggggg',
+  'gggggGgggggggggg',
+  'gggggggggggggggg',
+  'ggggggggggGggggg',
+  'gggggggggggggggg',
+  'ggGggggggggggggg',
+  'gggggggggggggggg',
+];
+
+SPRITES.tile_tree = [
+  '....GGGGGG......',
+  '..GGGGGGGGGG....',
+  '.GGGGGGGGGGGG...',
+  'GGGGGgGGGgGGGG..',
+  'GGGGGGGGGGGGGG..',
+  'GGGGGGGGGGGGGGG.',
+  '.GGGGGGGGGGGGG..',
+  '..GGGGGGGGGGGG..',
+  '...GGGGGGGGGG...',
+  '....GGGGGGGG....',
+  '.....GHHG.......',
+  '.....GHHG.......',
+  '.....GHHG.......',
+  '.....GHHG.......',
+  '....HHHHHH......',
+  '....HHHHHH......',
+];
+
+SPRITES.tile_water = [
+  'bbbBBBbbbbBBBbbb',
+  'bBBBbbbbbBBBbbbb',
+  'BBBbbbbBBBbbbBBB',
+  'bbbbbBBBbbbBBBbb',
+  'bbBBBbbbbBBBbbbb',
+  'BBBbbbBBBbbbBBBb',
+  'bbbBBBbbbbBBBbbb',
+  'bBBBbbbbbBBBbbbb',
+  'BBBbbbbBBBbbbBBB',
+  'bbbbbBBBbbbBBBbb',
+  'bbBBBbbbbBBBbbbb',
+  'BBBbbbBBBbbbBBBb',
+  'bbbBBBbbbbBBBbbb',
+  'bBBBbbbbbBBBbbbb',
+  'BBBbbbbBBBbbbBBB',
+  'bbbbbBBBbbbBBBbb',
+];
+
+SPRITES.tile_path = [
+  'yYYyYYYYYYyYYYYY',
+  'YYyYYYYYyYYYYYyY',
+  'YYYYYYyYYYYYyYYY',
+  'YyYYYYYYyYYYYYyY',
+  'YYYYYyYYYYYyYYYY',
+  'YYyYYYYYYyYYYYYY',
+  'YYYYYYyYYYYYYyYY',
+  'YyYYYYYYyYYYYYYY',
+  'YYYYYyYYYYYyYYYY',
+  'YYyYYYYYYyYYYYYY',
+  'YYYYYYyYYYYYYyYY',
+  'YyYYYYYYyYYYYYYY',
+  'YYYYYyYYYYYyYYYY',
+  'YYyYYYYYYyYYYYYY',
+  'YYYYYYyYYYYYYyYY',
+  'YyYYYYYYyYYYYYYY',
+];
+
+SPRITES.tile_wall = [
+  'MMMMMMMMMMMMMMMM',
+  'MmmMmmMmmMmmMmmM',
+  'MmmMmmMmmMmmMmmM',
+  'MMMMMMMMMMMMMMMM',
+  'mMmmMmmMmmMmmMmm',
+  'mMmmMmmMmmMmmMmm',
+  'MMMMMMMMMMMMMMMM',
+  'MmmMmmMmmMmmMmmM',
+  'MmmMmmMmmMmmMmmM',
+  'MMMMMMMMMMMMMMMM',
+  'mMmmMmmMmmMmmMmm',
+  'mMmmMmmMmmMmmMmm',
+  'MMMMMMMMMMMMMMMM',
+  'MmmMmmMmmMmmMmmM',
+  'MmmMmmMmmMmmMmmM',
+  'MMMMMMMMMMMMMMMM',
+];
+
+SPRITES.tile_floor = [
+  'EEEEEEEEEEEEEEEE',
+  'EeeeeeEeeeeeeEee',
+  'EeeeeeEeeeeeeEee',
+  'EEEEEEEEEEEEEEEE',
+  'eeEeeeeeeEeeeeee',
+  'eeEeeeeeeEeeeeee',
+  'EEEEEEEEEEEEEEEE',
+  'EeeeeeEeeeeeeEee',
+  'EeeeeeEeeeeeeEee',
+  'EEEEEEEEEEEEEEEE',
+  'eeEeeeeeeEeeeeee',
+  'eeEeeeeeeEeeeeee',
+  'EEEEEEEEEEEEEEEE',
+  'EeeeeeEeeeeeeEee',
+  'EeeeeeEeeeeeeEee',
+  'EEEEEEEEEEEEEEEE',
+];
+
+SPRITES.tile_door = [
+  'MMMMMMMMMMMMMMMM',
+  'MLLLLLLLLLLLLLLM',
+  'MLLLLLLLLLLLLLLM',
+  'MLLLLLLyLLLLLLLM',
+  'MLLLLLLLLLLLLLLM',
+  'MLLLLLLLLLLLLLLM',
+  'MLLLLLLLLLyLLLLM',
+  'MLLLLLLLLLLLLLLM',
+  'MLLLLLLLLLLLLLLM',
+  'MLLLLLyLLLLLLLLM',
+  'MLLLLLLLLLLLLLLM',
+  'MLLLLLLLLLLLLLLM',
+  'MLLLLLLLLLLLLLLM',
+  'MLLLLLLLLLLLLLLM',
+  'MLLLLLLLLLLLLLLM',
+  'MMMMMMMMMMMMMMMM',
+];
+
+SPRITES.tile_bridge = [
+  'LhLhLhLhLhLhLhLh',
+  'LLLLLLLLLLLLLLLL',
+  'hhhhhhhhhhhhhhhh',
+  'LLLLLLLLLLLLLLLL',
+  'LhLhLhLhLhLhLhLh',
+  'LLLLLLLLLLLLLLLL',
+  'hhhhhhhhhhhhhhhh',
+  'LLLLLLLLLLLLLLLL',
+  'LhLhLhLhLhLhLhLh',
+  'LLLLLLLLLLLLLLLL',
+  'hhhhhhhhhhhhhhhh',
+  'LLLLLLLLLLLLLLLL',
+  'LhLhLhLhLhLhLhLh',
+  'LLLLLLLLLLLLLLLL',
+  'hhhhhhhhhhhhhhhh',
+  'LLLLLLLLLLLLLLLL',
+];
+
+SPRITES.tile_flower = [
+  'gggggggggggggggg',
+  'gggRgggggYgggggg',
+  'ggRRRgggYYYggggg',
+  'gggRgggggYgggggg',
+  'gggggggggggggggg',
+  'ggggGggggggGgggg',
+  'ggggggPggggggggg',
+  'ggggPPPggggBgggg',
+  'gggggPgggggBgggg',
+  'gggggggggggBgggg',
+  'ggGggggggggggggg',
+  'ggggggggGggggggg',
+  'gggggggggggggggg',
+  'ggGggggggggggggg',
+  'ggggggggggGggggg',
+  'gggggggggggggggg',
+];
+
+SPRITES.tile_mountain = [
+  '....MM..........',
+  '...MMMm.........',
+  '..MMMMMm........',
+  '.MMmMMMMm.......',
+  'MMMMmmMMMm......',
+  'MMMm..mMMMm.....',
+  'MMm....mMMM.....',
+  'Mm......mMMm....',
+  'Mm..MMM..mMMm...',
+  'Mm.MMMMMM.mMMm..',
+  'MmMMmmmmMMMmMMm.',
+  'MmMm....mMm.mMm.',
+  'MmMm.....mM..Mm.',
+  'MmMm......m...Mm',
+  'mmmm...........m',
+  '................',
+];
+
+SPRITES.tile_sand = [
+  'YYYYYYYYYYYYYYYY',
+  'YyYYYYYyYYYYYyYY',
+  'YYYYYyYYYYYyYYYY',
+  'YyYYYYYyYYYYYyYY',
+  'YYYYYyYYYYYyYYYY',
+  'YYyYYYYYyYYYYYyY',
+  'YYYYYyYYYYYyYYYY',
+  'YyYYYYYyYYYYYyYY',
+  'YYYYYyYYYYYyYYYY',
+  'YYyYYYYYyYYYYYyY',
+  'YYYYYyYYYYYyYYYY',
+  'YyYYYYYyYYYYYyYY',
+  'YYYYYyYYYYYyYYYY',
+  'YYyYYYYYyYYYYYyY',
+  'YYYYYyYYYYYyYYYY',
+  'YyYYYYYyYYYYYyYY',
+];
+
+SPRITES.tile_cave = [
+  'KKKKKKKKKKKKKKKK',
+  'KKKmmmmmmmmmmKKK',
+  'KKmmmmmmmmmmmmKK',
+  'KmmmmDDDDDDmmmmK',
+  'KmmmDDDDDDDDmmmK',
+  'KmmDDDDDDDDDDmmK',
+  'KmmDDDDDDDDDDmmK',
+  'KmmDDDDDDDDDDmmK',
+  'KmmDDDDDDDDDDmmK',
+  'KmmDDDDDDDDDDmmK',
+  'KmmmDDDDDDDDmmmK',
+  'KmmmmDDDDDDmmmmK',
+  'KKmmmmmmmmmmmmKK',
+  'KKKmmmmmmmmmmKKK',
+  'KKKKKKKKKKKKKKKK',
+  '................',
+];
+
+SPRITES.tile_snow = [
+  'WWWWWWWWWWWWWWWW',
+  'WwWWWWWwWWWWWwWW',
+  'WWWWWwWWWWWwWWWW',
+  'WwWWWWWwWWWWWwWW',
+  'WWWWWwWWWWWwWWWW',
+  'WWwWWWWWwWWWWWwW',
+  'WWWWWwWWWWWwWWWW',
+  'WwWWWWWwWWWWWwWW',
+  'WWWWWwWWWWWwWWWW',
+  'WWwWWWWWwWWWWWwW',
+  'WWWWWwWWWWWwWWWW',
+  'WwWWWWWwWWWWWwWW',
+  'WWWWWwWWWWWwWWWW',
+  'WWwWWWWWwWWWWWwW',
+  'WWWWWwWWWWWwWWWW',
+  'WwWWWWWwWWWWWwWW',
+];
+
+// ===================== 精灵渲染 =====================
+
+const spriteCache = {};
+
+function makeSprite(data) {
+  const key = JSON.stringify(data);
+  if (spriteCache[key]) return spriteCache[key];
+  const c = document.createElement('canvas');
+  c.width = data[0].length;
+  c.height = data.length;
+  const cx = c.getContext('2d');
+  for (let y = 0; y < data.length; y++) {
+    for (let x = 0; x < data[y].length; x++) {
+      const col = PAL[data[y][x]];
+      if (col) { cx.fillStyle = col; cx.fillRect(x, y, 1, 1); }
+    }
+  }
+  spriteCache[key] = c;
+  return c;
+}
+
+function drawSprite(name, x, y, w, h, flipH) {
+  const spr = makeSprite(SPRITES[name]);
+  ctx.save();
+  if (flipH) {
+    ctx.translate(x + w, y);
+    ctx.scale(-1, 1);
+    ctx.drawImage(spr, 0, 0, w, h);
+  } else {
+    ctx.drawImage(spr, x, y, w, h);
+  }
+  ctx.restore();
+}
+
+// ===================== 地形系统 =====================
+
+const TILES = {
+  GRASS: 0, TREE: 1, WATER: 2, MOUNTAIN: 3, PATH: 4,
+  WALL: 5, FLOOR: 6, DOOR: 7, BRIDGE: 8, FLOWER: 9,
+  SAND: 10, CAVE: 11, SNOW: 12
+};
+
+const TILE_INFO = {
+  0:  { name: 'tile_grass',    walk: true,  label: '草地' },
+  1:  { name: 'tile_tree',     walk: false, label: '树木' },
+  2:  { name: 'tile_water',    walk: false, label: '水面' },
+  3:  { name: 'tile_mountain', walk: false, label: '山脉' },
+  4:  { name: 'tile_path',     walk: true,  label: '小路' },
+  5:  { name: 'tile_wall',     walk: false, label: '墙壁' },
+  6:  { name: 'tile_floor',    walk: true,  label: '地板' },
+  7:  { name: 'tile_door',     walk: true,  label: '门'   },
+  8:  { name: 'tile_bridge',   walk: true,  label: '木桥' },
+  9:  { name: 'tile_flower',   walk: true,  label: '花丛' },
+  10: { name: 'tile_sand',     walk: true,  label: '沙滩' },
+  11: { name: 'tile_cave',     walk: true,  label: '洞口' },
+  12: { name: 'tile_snow',     walk: true,  label: '雪地' },
+};
+
+// ===================== 地图生成 =====================
+
+function generateWorld() {
+  const m = [];
+  for (let y = 0; y < MAP_H; y++) {
+    m[y] = [];
+    for (let x = 0; x < MAP_W; x++) m[y][x] = TILES.GRASS;
+  }
+
+  // 边界山脉
+  for (let x = 0; x < MAP_W; x++) { m[0][x] = TILES.MOUNTAIN; m[MAP_H-1][x] = TILES.MOUNTAIN; }
+  for (let y = 0; y < MAP_H; y++) { m[y][0] = TILES.MOUNTAIN; m[y][MAP_W-1] = TILES.MOUNTAIN; }
+
+  // 左上角森林 (2-25, 2-18)
+  for (let y = 2; y < 18; y++)
+    for (let x = 2; x < 25; x++) {
+      const r = Math.random();
+      if (r < 0.35) m[y][x] = TILES.TREE;
+      else if (r < 0.40) m[y][x] = TILES.FLOWER;
+    }
+
+  // 右上角雪山 (40-57, 2-18)
+  for (let y = 2; y < 18; y++)
+    for (let x = 40; x < MAP_W-2; x++) {
+      const r = Math.random();
+      if (r < 0.30) m[y][x] = TILES.MOUNTAIN;
+      else if (r < 0.60) m[y][x] = TILES.SNOW;
+    }
+
+  // 中央湖泊 (22-38, 22-36)
+  for (let y = 22; y < 36; y++)
+    for (let x = 22; x < 38; x++) {
+      const dx = x - 30, dy = y - 29;
+      const d = Math.sqrt(dx*dx*0.7 + dy*dy*1.2);
+      if (d < 5) m[y][x] = TILES.WATER;
+      else if (d < 6) m[y][x] = TILES.SAND;
+    }
+
+  // 左下村庄 (3-22, 40-55)
+  for (let y = 40; y < 56; y++)
+    for (let x = 3; x < 22; x++) m[y][x] = TILES.PATH;
+  // 旅馆
+  for (let y = 42; y < 46; y++) for (let x = 5; x < 11; x++) m[y][x] = TILES.WALL;
+  for (let y = 43; y < 45; y++) for (let x = 6; x < 10; x++) m[y][x] = TILES.FLOOR;
+  m[45][8] = TILES.DOOR;
+  // 商店
+  for (let y = 42; y < 46; y++) for (let x = 13; x < 19; x++) m[y][x] = TILES.WALL;
+  for (let y = 43; y < 45; y++) for (let x = 14; x < 18; x++) m[y][x] = TILES.FLOOR;
+  m[45][16] = TILES.DOOR;
+  // 任务大厅
+  for (let y = 48; y < 52; y++) for (let x = 8; x < 17; x++) m[y][x] = TILES.WALL;
+  for (let y = 49; y < 51; y++) for (let x = 9; x < 16; x++) m[y][x] = TILES.FLOOR;
+  m[48][12] = TILES.DOOR;
+
+  // 右下暗影洞穴 (40-57, 40-55)
+  for (let y = 40; y < 56; y++)
+    for (let x = 42; x < MAP_W-2; x++) {
+      if (Math.random() < 0.20) m[y][x] = TILES.MOUNTAIN;
+    }
+  m[46][48] = TILES.CAVE;
+  m[46][49] = TILES.CAVE;
+  // 洞穴内部
+  for (let x = 50; x < 56; x++)
+    for (let y = 44; y < 50; y++) {
+      if (y===44||y===49||x===55) m[y][x] = TILES.WALL;
+      else m[y][x] = TILES.FLOOR;
+    }
+
+  // 横向主路
+  for (let x = 1; x < MAP_W-1; x++) m[29][x] = TILES.PATH;
+  // 纵向主路
+  for (let y = 1; y < MAP_H-1; y++) m[y][30] = TILES.PATH;
+  // 通往村庄的路
+  for (let y = 29; y < 41; y++) m[y][12] = TILES.PATH;
+  // 通往洞穴的路
+  for (let x = 30; x < 49; x++) m[46][x] = TILES.PATH;
+  // 通往雪山的路
+  for (let y = 1; y < 29; y++) { if (m[y][40] !== TILES.MOUNTAIN) m[y][40] = TILES.PATH; }
+
+  // 湖上桥
+  for (let x = 28; x < 33; x++) m[29][x] = TILES.BRIDGE;
+
+  // 随机花丛
+  for (let i = 0; i < 40; i++) {
+    const x = 2 + Math.floor(Math.random()*(MAP_W-4));
+    const y = 2 + Math.floor(Math.random()*(MAP_H-4));
+    if (m[y][x] === TILES.GRASS) m[y][x] = TILES.FLOWER;
+  }
+
+  return m;
+}
+
+// ===================== 游戏实体 =====================
+
+class Entity {
+  constructor(x, y, sprite) {
+    this.x = x; this.y = y;
+    this.sprite = sprite;
+    this.hp = 1; this.maxHp = 1;
+    this.alive = true;
+    this.invincible = 0;
+    this.w = 14; this.h = 14;
+  }
+  get px() { return this.x * TILE; }
+  get py() { return this.y * TILE; }
+  get tileX() { return Math.floor(this.x + 0.5); }
+  get tileY() { return Math.floor(this.y + 0.5); }
+  draw(camX, camY, flipH) {
+    if (!this.alive) return;
+    const sx = (this.x - camX) * TS;
+    const sy = (this.y - camY) * TS;
+    if (this.invincible > 0 && Math.floor(this.invincible * 10) % 2 === 0) return;
+    drawSprite(this.sprite, sx + 2*SCALE, sy + 2*SCALE, TS - 4*SCALE, TS - 4*SCALE, flipH);
+  }
+}
+
+class Player extends Entity {
+  constructor(x, y) {
+    super(x, y, 'player_down');
+    this.hp = 6; this.maxHp = 6;
+    this.atk = 2; this.def = 1;
+    this.dir = 'down';
+    this.speed = 3.0;
+    this.attacking = false;
+    this.attackTimer = 0;
+    this.level = 1; this.exp = 0; this.nextExp = 20;
+    this.gold = 0;
+    this.items = [{ name: '小回复药', type: 'potion', heal: 2, count: 3 }];
+    this.kills = 0;
+    this.moveAnim = 0;
+  }
+
+  update(dt, world) {
+    if (this.invincible > 0) this.invincible -= dt;
+    if (this.attacking) {
+      this.attackTimer -= dt;
+      if (this.attackTimer <= 0) this.attacking = false;
+      return;
+    }
+
+    let dx = 0, dy = 0;
+    if (isPressed('w') || isPressed('arrowup')) { dy = -1; this.dir = 'up'; }
+    if (isPressed('s') || isPressed('arrowdown')) { dy = 1; this.dir = 'down'; }
+    if (isPressed('a') || isPressed('arrowleft')) { dx = -1; this.dir = 'left'; }
+    if (isPressed('d') || isPressed('arrowright')) { dx = 1; this.dir = 'right'; }
+
+    this.sprite = 'player_' + this.dir;
+
+    if (dx !== 0 || dy !== 0) {
+      const len = Math.sqrt(dx*dx + dy*dy);
+      dx /= len; dy /= len;
+      const nx = this.x + dx * this.speed * dt;
+      const ny = this.y + dy * this.speed * dt;
+
+      // 碰撞检测
+      if (this.canMoveTo(nx, this.y, world)) this.x = nx;
+      if (this.canMoveTo(this.x, ny, world)) this.y = ny;
+
+      this.moveAnim += dt * 8;
+    }
+
+    // 边界
+    this.x = Math.max(0.5, Math.min(MAP_W - 1.5, this.x));
+    this.y = Math.max(0.5, Math.min(MAP_H - 1.5, this.y));
+  }
+
+  canMoveTo(x, y, world) {
+    // 简化碰撞：检查目标位置周围的几个点
+    const pts = [[x, y - 0.25], [x, y + 0.25], [x - 0.25, y], [x + 0.25, y]];
+    for (let i = 0; i < pts.length; i++) {
+      const tx = Math.floor(pts[i][0] + 0.5);
+      const ty = Math.floor(pts[i][1] + 0.5);
+      if (tx < 0 || tx >= MAP_W || ty < 0 || ty >= MAP_H) return false;
+      const tile = world.map[ty][tx];
+      if (tile === undefined || tile === null) return false;
+      const info = TILE_INFO[tile];
+      if (!info || !info.walk) return false;
+    }
+    // NPC 碰撞
+    for (let i = 0; i < world.npcs.length; i++) {
+      const npc = world.npcs[i];
+      if (Math.abs(x - npc.x) < 0.7 && Math.abs(y - npc.y) < 0.7) return false;
+    }
+    return true;
+  }
+
+  getSwordHitbox() {
+    if (!this.attacking) return null;
+    const d = 1.2;
+    switch (this.dir) {
+      case 'up':    return { x: this.x - 0.5, y: this.y - d - 0.5, w: 1, h: d };
+      case 'down':  return { x: this.x - 0.5, y: this.y + 0.5, w: 1, h: d };
+      case 'left':  return { x: this.x - d - 0.5, y: this.y - 0.5, w: d, h: 1 };
+      case 'right': return { x: this.x + 0.5, y: this.y - 0.5, w: d, h: 1 };
+    }
+  }
+
+  draw(camX, camY) {
+    super.draw(camX, camY);
+    // 画剑
+    if (this.attacking) {
+      const sprName = 'sword_' + this.dir;
+      const sx = (this.x - camX) * TS;
+      const sy = (this.y - camY) * TS;
+      let ox = 0, oy = 0;
+      switch (this.dir) {
+        case 'down':  ox = 2*SCALE; oy = TS; break;
+        case 'up':    ox = 2*SCALE; oy = -8*SCALE; break;
+        case 'left':  ox = -8*SCALE; oy = 4*SCALE; break;
+        case 'right': ox = TS; oy = 4*SCALE; break;
+      }
+      drawSprite(sprName, sx + ox, sy + oy, 8*SCALE, 8*SCALE);
+    }
+  }
+
+  addItem(item) {
+    const existing = this.items.find(i => i.name === item.name);
+    if (existing) existing.count += (item.count || 1);
+    else this.items.push({ ...item, count: item.count || 1 });
+  }
+
+  gainExp(amount) {
+    this.exp += amount;
+    while (this.exp >= this.nextExp) {
+      this.exp -= this.nextExp;
+      this.level++;
+      this.nextExp = Math.floor(this.nextExp * 1.5);
+      this.maxHp += 2;
+      this.hp = this.maxHp;
+      this.atk += 1;
+    }
+  }
+}
+
+class Enemy extends Entity {
+  constructor(x, y, type, playerLevel) {
+    super(x, y, type);
+    const s = 1 + Math.floor(playerLevel / 3);
+    const defs = {
+      slime:    { hp: 2*s, atk: 1*s, def: 0, exp: 5*s, gold: 3*s, speed: 0.8 },
+      wolf:     { hp: 3*s, atk: 2*s, def: 1, exp: 8*s, gold: 5*s, speed: 1.5 },
+      goblin:   { hp: 4*s, atk: 2*s, def: 1, exp: 12*s, gold: 8*s, speed: 1.0 },
+      gargoyle: { hp: 6*s, atk: 3*s, def: 2, exp: 20*s, gold: 12*s, speed: 1.2 },
+      dragon:   { hp: 20, atk: 4, def: 3, exp: 100, gold: 50, speed: 1.0 },
+    };
+    const d = defs[type] || defs.slime;
+    this.hp = d.hp; this.maxHp = d.hp;
+    this.atk = d.atk; this.def = d.def;
+    this.exp = d.exp; this.gold = d.gold;
+    this.speed = d.speed;
+    this.dir = 'down';
+    this.wanderTimer = 0;
+    this.wanderDir = { x: 0, y: 0 };
+    this.aggroRange = type === 'dragon' ? 8 : 5;
+    this.isBoss = type === 'dragon';
+  }
+
+  update(dt, world, player) {
+    if (!this.alive) return;
+    if (this.invincible > 0) this.invincible -= dt;
+
+    const dist = Math.sqrt((this.x - player.x)**2 + (this.y - player.y)**2);
+
+    if (dist < this.aggroRange) {
+      // 追击玩家
+      const dx = player.x - this.x;
+      const dy = player.y - this.y;
+      const len = Math.sqrt(dx*dx + dy*dy) || 1;
+      const nx = this.x + (dx/len) * this.speed * dt;
+      const ny = this.y + (dy/len) * this.speed * dt;
+      if (this.canMoveTo(nx, this.y, world)) this.x = nx;
+      if (this.canMoveTo(this.x, ny, world)) this.y = ny;
+    } else {
+      // 随机漫步
+      this.wanderTimer -= dt;
+      if (this.wanderTimer <= 0) {
+        this.wanderTimer = 1 + Math.random() * 2;
+        const angle = Math.random() * Math.PI * 2;
+        this.wanderDir = { x: Math.cos(angle), y: Math.sin(angle) };
+      }
+      const nx = this.x + this.wanderDir.x * this.speed * 0.3 * dt;
+      const ny = this.y + this.wanderDir.y * this.speed * 0.3 * dt;
+      if (this.canMoveTo(nx, this.y, world)) this.x = nx;
+      if (this.canMoveTo(this.x, ny, world)) this.y = ny;
+    }
+
+    // 接触伤害
+    if (dist < 0.8 && player.invincible <= 0) {
+      player.hp -= Math.max(1, this.atk - player.def);
+      player.invincible = 1.0;
+    }
+  }
+
+  canMoveTo(x, y, world) {
+    const tx = Math.floor(x + 0.5), ty = Math.floor(y + 0.5);
+    if (tx < 0 || tx >= MAP_W || ty < 0 || ty >= MAP_H) return false;
+    return TILE_INFO[world.map[ty][tx]].walk;
+  }
+
+  takeDamage(atk) {
+    if (this.invincible > 0) return 0;
+    const dmg = Math.max(1, atk - this.def + Math.floor(Math.random()*2));
+    this.hp -= dmg;
+    this.invincible = 0.5;
+    if (this.hp <= 0) this.alive = false;
+    return dmg;
+  }
+}
+
+// ===================== NPC =====================
+
+class NPC extends Entity {
+  constructor(x, y, name, sprite, dialogues, isShop, shopItems) {
+    super(x, y, sprite);
+    this.name = name;
+    this.dialogues = dialogues;
+    this.isShop = isShop || false;
+    this.shopItems = shopItems || [];
+  }
+}
+
+// ===================== 掉落物品 =====================
+
+class GroundItem {
+  constructor(x, y, item) {
+    this.x = x; this.y = y;
+    this.item = item;
+    this.bobTimer = Math.random() * Math.PI * 2;
+  }
+  draw(camX, camY) {
+    const sx = (this.x - camX) * TS;
+    const sy = (this.y - camY) * TS + Math.sin(this.bobTimer) * 4;
+    drawSprite('potion', sx + 4*SCALE, sy + 4*SCALE, 8*SCALE, 8*SCALE);
+  }
+}
+
+// ===================== 游戏世界 =====================
+
+class GameWorld {
+  constructor() {
+    this.map = generateWorld();
+    this.player = new Player(12, 52);
+    this.enemies = [];
+    this.npcs = [];
+    this.groundItems = [];
+    this.quests = [];
+    this.message = '';
+    this.messageTimer = 0;
+    this.dialogue = null;
+    this.gameState = 'title'; // title, playing, dialogue, shop, inventory, gameover, win
+    this.shopNPC = null;
+    this.shopCursor = 0;
+    this.invCursor = 0;
+    this.camX = 0; this.camY = 0;
+    this.bossAlive = true;
+    this.particles = [];
+
+    this.setupNPCs();
+    this.setupEnemies();
+    this.setupGroundItems();
+    this.setupQuests();
+  }
+
+  setupNPCs() {
+    this.npcs.push(new NPC(8, 44, '旅馆老板娘·莉娜', 'innkeeper',
+      ['欢迎来到迷雾旅馆！旅途劳顿了吧？', '我帮你恢复体力吧。（HP已恢复）', '听说洞穴里住着一头暗影龙...'], false));
+    this.npcs.push(new NPC(16, 44, '商人·马克', 'merchant',
+      ['欢迎光临！按E打开商店。'], true,
+      [
+        { name: '小回复药', type: 'potion', heal: 2, price: 10 },
+        { name: '大回复药', type: 'potion', heal: 6, price: 30 },
+        { name: '铁剑', type: 'weapon', atk: 2, price: 40 },
+        { name: '皮甲', type: 'armor', def: 1, price: 30 },
+      ]));
+    this.npcs.push(new NPC(12, 50, '长老·艾尔德', 'elder',
+      ['勇士，欢迎来到迷雾大陆！', '暗影龙正在肆虐，击败它恢复和平吧！', '先去森林击败一些怪物证明自己。'], false));
+  }
+
+  setupEnemies() {
+    const spawnEnemies = (type, x1, y1, x2, y2, count) => {
+      for (let i = 0; i < count; i++) {
+        let x, y, tries = 0;
+        do {
+          x = x1 + Math.random() * (x2 - x1);
+          y = y1 + Math.random() * (y2 - y1);
+          tries++;
+        } while (!TILE_INFO[this.map[Math.floor(y)][Math.floor(x)]].walk && tries < 50);
+        if (tries < 50) {
+          this.enemies.push(new Enemy(x, y, type, this.player.level));
+        }
+      }
+    };
+    spawnEnemies('slime', 3, 3, 24, 17, 6);
+    spawnEnemies('wolf', 3, 3, 24, 17, 4);
+    spawnEnemies('gargoyle', 41, 3, 57, 17, 5);
+    spawnEnemies('goblin', 43, 41, 57, 55, 5);
+    // Boss
+    this.enemies.push(new Enemy(53, 47, 'dragon', this.player.level));
+  }
+
+  setupGroundItems() {
+    this.groundItems.push(new GroundItem(10, 29, { name: '小回复药', type: 'potion', heal: 2 }));
+    this.groundItems.push(new GroundItem(35, 15, { name: '小回复药', type: 'potion', heal: 2 }));
+    this.groundItems.push(new GroundItem(45, 8, { name: '大回复药', type: 'potion', heal: 6 }));
+    this.groundItems.push(new GroundItem(20, 45, { name: '小回复药', type: 'potion', heal: 2 }));
+  }
+
+  setupQuests() {
+    this.quests = [
+      { title: '初出茅庐', desc: '击败5只怪物', target: 5, current: 0, done: false, rewarded: false, expR: 30, goldR: 20 },
+      { title: '勇者之路', desc: '击败暗影龙', target: 1, current: 0, done: false, rewarded: false, expR: 100, goldR: 50 },
+      { title: '森林清道夫', desc: '击败10只怪物', target: 10, current: 0, done: false, rewarded: false, expR: 60, goldR: 40 },
+    ];
+  }
+
+  showMessage(msg, dur = 3) {
+    this.message = msg;
+    this.messageTimer = dur;
+  }
+
+  addParticle(x, y, text, color) {
+    this.particles.push({ x, y, text, color, life: 1.0, vy: -2 });
+  }
+
+  update(dt) {
+    if (this.gameState !== 'playing') return;
+
+    this.player.update(dt, this);
+
+    // 更新敌人
+    for (const e of this.enemies) e.update(dt, this, this.player);
+
+    // 剑击中检测
+    const hb = this.player.getSwordHitbox();
+    if (hb) {
+      for (const e of this.enemies) {
+        if (!e.alive) continue;
+        if (hb.x < e.x + 0.5 && hb.x + hb.w > e.x - 0.5 &&
+            hb.y < e.y + 0.5 && hb.y + hb.h > e.y - 0.5) {
+          const dmg = e.takeDamage(this.player.atk);
+          if (dmg > 0) {
+            this.addParticle(e.x, e.y - 0.5, '-' + dmg, '#ff4444');
+            if (!e.alive) {
+              this.player.gainExp(e.exp);
+              this.player.gold += e.gold;
+              this.player.kills++;
+              this.addParticle(e.x, e.y - 1, '+' + e.exp + 'exp', '#ffff00');
+              if (e.isBoss) {
+                this.bossAlive = false;
+                this.gameState = 'win';
+              }
+              // 更新任务
+              for (const q of this.quests) {
+                if (!q.done && (q.desc.includes('怪物') || (q.desc.includes('暗影龙') && e.isBoss))) {
+                  q.current = Math.min(q.current + 1, q.target);
+                  if (q.current >= q.target) q.done = true;
+                }
+              }
+              // 检查任务奖励
+              for (const q of this.quests) {
+                if (q.done && !q.rewarded) {
+                  q.rewarded = true;
+                  this.player.gainExp(q.expR);
+                  this.player.gold += q.goldR;
+                  this.showMessage('任务完成: ' + q.title + '! +' + q.expR + '经验 +' + q.goldR + '金币');
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 捡起物品
+    for (let i = this.groundItems.length - 1; i >= 0; i--) {
+      const gi = this.groundItems[i];
+      gi.bobTimer += dt * 3;
+      if (Math.abs(this.player.x - gi.x) < 0.8 && Math.abs(this.player.y - gi.y) < 0.8) {
+        this.player.addItem(gi.item);
+        this.showMessage('获得: ' + gi.item.name);
+        this.groundItems.splice(i, 1);
+      }
+    }
+
+    // 粒子更新
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      this.particles[i].life -= dt;
+      this.particles[i].y += this.particles[i].vy * dt;
+      if (this.particles[i].life <= 0) this.particles.splice(i, 1);
+    }
+
+    // 消息计时
+    if (this.messageTimer > 0) this.messageTimer -= dt;
+
+    // 游戏结束
+    if (this.player.hp <= 0) this.gameState = 'gameover';
+
+    // 摄像机跟随
+    const targetCamX = this.player.x - VIEW_TW / 2;
+    const targetCamY = this.player.y - VIEW_TH / 2;
+    this.camX += (targetCamX - this.camX) * 5 * dt;
+    this.camY += (targetCamY - this.camY) * 5 * dt;
+    this.camX = Math.max(0, Math.min(MAP_W - VIEW_TW, this.camX));
+    this.camY = Math.max(0, Math.min(MAP_H - VIEW_TH, this.camY));
+  }
+
+  draw() {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (this.gameState === 'title') { this.drawTitle(); return; }
+    if (this.gameState === 'gameover') { this.drawGameOver(); return; }
+    if (this.gameState === 'win') { this.drawWin(); return; }
+
+    // 绘制地图
+    const startTX = Math.floor(this.camX);
+    const startTY = Math.floor(this.camY);
+    for (let ty = startTY - 1; ty < startTY + VIEW_TH + 2; ty++) {
+      for (let tx = startTX - 1; tx < startTX + VIEW_TW + 2; tx++) {
+        if (tx < 0 || tx >= MAP_W || ty < 0 || ty >= MAP_H) continue;
+        const tile = this.map[ty][tx];
+        const info = TILE_INFO[tile];
+        const sx = (tx - this.camX) * TS;
+        const sy = (ty - this.camY) * TS;
+        drawSprite(info.name, sx, sy, TS, TS);
+      }
+    }
+
+    // 掉落物品
+    for (const gi of this.groundItems) gi.draw(this.camX, this.camY);
+
+    // NPC
+    for (const npc of this.npcs) npc.draw(this.camX, this.camY);
+
+    // 敌人
+    for (const e of this.enemies) e.draw(this.camX, this.camY);
+
+    // 玩家
+    this.player.draw(this.camX, this.camY);
+
+    // 粒子
+    for (const p of this.particles) {
+      const sx = (p.x - this.camX) * TS;
+      const sy = (p.y - this.camY) * TS;
+      ctx.font = `bold ${14*SCALE/3}px monospace`;
+      ctx.fillStyle = p.color;
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillText(p.text, sx, sy);
+      ctx.globalAlpha = 1;
+    }
+
+    // HUD
+    this.drawHUD();
+
+    // 对话框
+    if (this.gameState === 'dialogue') this.drawDialogue();
+    if (this.gameState === 'shop') this.drawShop();
+    if (this.gameState === 'inventory') this.drawInventory();
+
+    // 消息
+    if (this.messageTimer > 0 && this.message) {
+      ctx.font = `bold ${12*SCALE/3}px monospace`;
+      ctx.fillStyle = '#000';
+      const tw = ctx.measureText(this.message).width;
+      ctx.fillRect(VIEW_W/2 - tw/2 - 8, VIEW_H - 30, tw + 16, 24);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(this.message, VIEW_W/2 - tw/2, VIEW_H - 14);
+    }
+  }
+
+  drawHUD() {
+    const y0 = VIEW_H;
+    const mob = isMobile;
+    ctx.fillStyle = '#1a1a2e';
+    ctx.fillRect(0, y0, VIEW_W, HUD_H);
+    ctx.fillStyle = '#333';
+    ctx.fillRect(0, y0, VIEW_W, 2);
+
+    if (mob) {
+      // 手机紧凑布局
+      const hs = 18; // 心大小
+      for (let i = 0; i < Math.ceil(this.player.maxHp / 2); i++) {
+        const hp2 = this.player.hp - i * 2;
+        const spr = hp2 >= 2 ? 'heart_full' : (hp2 >= 1 ? 'heart_full' : 'heart_empty');
+        drawSprite(spr, 6 + i * 20, y0 + 4, hs, hs);
+        if (hp2 === 1) { ctx.fillStyle = '#1a1a2e'; ctx.fillRect(6 + i * 20 + hs/2, y0 + 4, hs/2, hs); }
+      }
+      ctx.font = '11px monospace';
+      const sy = y0 + 28;
+      ctx.fillStyle = '#fff'; ctx.fillText(`Lv${this.player.level}`, 6, sy);
+      ctx.fillStyle = '#faa'; ctx.fillText(`A${this.player.atk}`, 50, sy);
+      ctx.fillStyle = '#aaf'; ctx.fillText(`D${this.player.def}`, 86, sy);
+      ctx.fillStyle = '#ffd700'; ctx.fillText(`${this.player.gold}G`, 122, sy);
+      ctx.fillStyle = '#8f8'; ctx.fillText(`${this.player.exp}/${this.player.nextExp}`, 170, sy);
+      ctx.fillStyle = '#f88'; ctx.fillText(`K${this.player.kills}`, VIEW_W - 40, sy);
+    } else {
+      // 桌面端原始布局
+      for (let i = 0; i < Math.ceil(this.player.maxHp / 2); i++) {
+        const hp2 = this.player.hp - i * 2;
+        const spr = hp2 >= 2 ? 'heart_full' : (hp2 >= 1 ? 'heart_full' : 'heart_empty');
+        drawSprite(spr, 10 + i * 28, y0 + 6, 24, 24);
+        if (hp2 === 1) { ctx.fillStyle = '#1a1a2e'; ctx.fillRect(10 + i * 28 + 12, y0 + 6, 12, 24); }
+      }
+      ctx.font = '13px monospace';
+      ctx.fillStyle = '#fff'; ctx.fillText(`Lv.${this.player.level}  ATK:${this.player.atk}  DEF:${this.player.def}`, 10, y0 + 46);
+      ctx.fillStyle = '#ffd700'; ctx.fillText(`${this.player.gold}G`, 250, y0 + 46);
+      ctx.fillStyle = '#88ff88'; ctx.fillText(`EXP:${this.player.exp}/${this.player.nextExp}`, 310, y0 + 46);
+      ctx.fillStyle = '#ff8888'; ctx.fillText(`击杀:${this.player.kills}`, 460, y0 + 46);
+      // 小地图
+      const mmX = VIEW_W - 72, mmY = y0 + 4, mmW = 64, mmH = 48;
+      ctx.fillStyle = '#111'; ctx.fillRect(mmX - 1, mmY - 1, mmW + 2, mmH + 2);
+      for (let my = 0; my < MAP_H; my++) {
+        for (let mx = 0; mx < MAP_W; mx++) {
+          const t = this.map[my][mx];
+          const colors = {0:'#2a6',1:'#183',2:'#36a',3:'#864',4:'#a84',5:'#888',6:'#aaa',7:'#884',8:'#864',9:'#a6a',10:'#da8',11:'#333',12:'#ccd'};
+          ctx.fillStyle = colors[t] || '#2a6';
+          ctx.fillRect(mmX + Math.floor(mx * mmW / MAP_W), mmY + Math.floor(my * mmH / MAP_H), 1, 1);
+        }
+      }
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(mmX + Math.floor(this.player.x * mmW / MAP_W) - 1, mmY + Math.floor(this.player.y * mmH / MAP_H) - 1, 3, 3);
+    }
+  }
+
+  drawDialogue() {
+    if (!this.dialogue) return;
+    const bx = 40, by = VIEW_H - 140, bw = VIEW_W - 80, bh = 120;
+    ctx.fillStyle = 'rgba(0,0,20,0.9)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = '#4af';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    ctx.font = 'bold 16px monospace';
+    ctx.fillStyle = '#4af';
+    ctx.fillText(this.dialogue.name, bx + 16, by + 28);
+
+    ctx.font = '14px monospace';
+    ctx.fillStyle = '#fff';
+    const line = this.dialogue.lines[this.dialogue.index] || '';
+    ctx.fillText(line, bx + 16, by + 58);
+
+    ctx.font = '12px monospace';
+    ctx.fillStyle = '#888';
+    ctx.fillText('按 [空格] 继续  |  按 [Q] 关闭', bx + 16, by + bh - 16);
+  }
+
+  drawShop() {
+    if (!this.shopNPC) return;
+    const bx = 40, by = 60, bw = VIEW_W - 80, bh = VIEW_H - 120;
+    ctx.fillStyle = 'rgba(0,0,20,0.95)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = '#fa0';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    ctx.font = 'bold 16px monospace';
+    ctx.fillStyle = '#fa0';
+    ctx.fillText(this.shopNPC.name + ' 的商店', bx + 16, by + 28);
+    ctx.font = '13px monospace';
+    ctx.fillStyle = '#fd0';
+    ctx.fillText('金币: ' + this.player.gold + 'G', bx + bw - 120, by + 28);
+
+    const items = this.shopNPC.shopItems;
+    for (let i = 0; i < items.length; i++) {
+      const y = by + 50 + i * 30;
+      ctx.fillStyle = i === this.shopCursor ? '#fff' : '#888';
+      ctx.font = (i === this.shopCursor ? 'bold ' : '') + '14px monospace';
+      const prefix = i === this.shopCursor ? '> ' : '  ';
+      ctx.fillText(prefix + `[${i+1}] ${items[i].name} - ${items[i].price}G`, bx + 20, y);
+      if (items[i].heal) ctx.fillText(`(HP+${items[i].heal})`, bx + 350, y);
+      if (items[i].atk) ctx.fillText(`(ATK+${items[i].atk})`, bx + 350, y);
+      if (items[i].def) ctx.fillText(`(DEF+${items[i].def})`, bx + 350, y);
+    }
+
+    ctx.font = '12px monospace';
+    ctx.fillStyle = '#888';
+    ctx.fillText('[W/S] 选择  |  [空格] 购买  |  [Q] 离开', bx + 16, by + bh - 16);
+  }
+
+  drawInventory() {
+    const bx = 40, by = 60, bw = VIEW_W - 80, bh = VIEW_H - 120;
+    ctx.fillStyle = 'rgba(0,0,20,0.95)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = '#4f4';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    ctx.font = 'bold 16px monospace';
+    ctx.fillStyle = '#4f4';
+    ctx.fillText('背 包', bx + 16, by + 28);
+
+    const items = this.player.items;
+    if (items.length === 0) {
+      ctx.font = '14px monospace'; ctx.fillStyle = '#888';
+      ctx.fillText('（空空如也）', bx + 20, by + 60);
+    }
+    for (let i = 0; i < items.length; i++) {
+      const y = by + 50 + i * 28;
+      ctx.fillStyle = i === this.invCursor ? '#fff' : '#aaa';
+      ctx.font = (i === this.invCursor ? 'bold ' : '') + '14px monospace';
+      const prefix = i === this.invCursor ? '> ' : '  ';
+      ctx.fillText(prefix + items[i].name + ' x' + items[i].count, bx + 20, y);
+    }
+
+    ctx.font = '12px monospace';
+    ctx.fillStyle = '#888';
+    ctx.fillText('[W/S] 选择  |  [空格] 使用  |  [Q/I] 关闭', bx + 16, by + bh - 16);
+  }
+
+  drawTitle() {
+    // 背景
+    ctx.fillStyle = '#0a0a1a';
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H + HUD_H);
+
+    // 星星
+    for (let i = 0; i < 50; i++) {
+      const sx = (Math.sin(i*127.1 + performance.now()*0.0003) * 0.5 + 0.5) * VIEW_W;
+      const sy = (Math.cos(i*311.7 + performance.now()*0.0002) * 0.5 + 0.5) * VIEW_H;
+      ctx.fillStyle = `rgba(255,255,255,${0.3 + Math.sin(performance.now()*0.003 + i)*0.3})`;
+      ctx.fillRect(sx, sy, 2, 2);
+    }
+
+    const cx = VIEW_W / 2;
+    ctx.textAlign = 'center';
+
+    ctx.font = 'bold 42px monospace';
+    ctx.fillStyle = '#4af';
+    ctx.fillText('迷 雾 大 陆', cx, 120);
+    ctx.font = '18px monospace';
+    ctx.fillStyle = '#888';
+    ctx.fillText('Mist Continent', cx, 150);
+
+    ctx.font = '15px monospace';
+    ctx.fillStyle = '#ccc';
+    ctx.fillText('在这片被迷雾笼罩的大陆上', cx, 210);
+    ctx.fillText('一头暗影龙正在肆虐', cx, 235);
+    ctx.fillText('你是被选中的勇者，拯救这片土地！', cx, 260);
+
+    ctx.font = '13px monospace';
+    ctx.fillStyle = '#4f4';
+    const controls = [
+      'WASD / 方向键  -  移动',
+      '空格  -  攻击 / 确认',
+      'E  -  对话 / 互动',
+      'I  -  背包',
+    ];
+    controls.forEach((t, i) => ctx.fillText(t, cx, 320 + i * 24));
+
+    ctx.font = 'bold 18px monospace';
+    ctx.fillStyle = '#ff0';
+    const alpha = 0.5 + Math.sin(performance.now() * 0.004) * 0.5;
+    ctx.globalAlpha = alpha;
+    ctx.fillText('按 [空格] 开始冒险', cx, 460);
+    ctx.globalAlpha = 1;
+
+    ctx.textAlign = 'left';
+  }
+
+  drawGameOver() {
+    ctx.fillStyle = '#1a0000';
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H + HUD_H);
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 36px monospace';
+    ctx.fillStyle = '#f44';
+    ctx.fillText('游 戏 结 束', VIEW_W/2, 150);
+    ctx.font = '16px monospace';
+    ctx.fillStyle = '#aaa';
+    ctx.fillText('勇士倒下了...但冒险永不停歇。', VIEW_W/2, 200);
+    ctx.fillText(`最终等级: ${this.player.level}  |  击杀: ${this.player.kills}  |  金币: ${this.player.gold}`, VIEW_W/2, 260);
+    ctx.font = '14px monospace';
+    ctx.fillStyle = '#ff0';
+    ctx.fillText('按 [空格] 重新开始', VIEW_W/2, 340);
+    ctx.textAlign = 'left';
+  }
+
+  drawWin() {
+    ctx.fillStyle = '#001a00';
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H + HUD_H);
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 36px monospace';
+    ctx.fillStyle = '#4f4';
+    ctx.fillText('恭 喜 通 关 ！', VIEW_W/2, 120);
+    ctx.font = '16px monospace';
+    ctx.fillStyle = '#ccc';
+    ctx.fillText('你击败了暗影龙，迷雾大陆的和平恢复了！', VIEW_W/2, 180);
+    ctx.fillText('村民们欢呼雀跃，你成为了传说中的英雄。', VIEW_W/2, 210);
+    ctx.fillText(`最终等级: ${this.player.level}  |  击杀: ${this.player.kills}  |  金币: ${this.player.gold}`, VIEW_W/2, 270);
+    ctx.font = '14px monospace';
+    ctx.fillStyle = '#ff0';
+    ctx.fillText('按 [空格] 重新开始', VIEW_W/2, 340);
+    ctx.textAlign = 'left';
+  }
+
+  interact() {
+    // NPC 对话
+    for (const npc of this.npcs) {
+      if (Math.abs(this.player.x - npc.x) < 1.5 && Math.abs(this.player.y - npc.y) < 1.5) {
+        if (npc.isShop) {
+          this.gameState = 'shop';
+          this.shopNPC = npc;
+          this.shopCursor = 0;
+        } else {
+          this.dialogue = { name: npc.name, lines: npc.dialogues, index: 0 };
+          this.gameState = 'dialogue';
+          // 旅馆回血
+          if (npc.name.includes('莉娜')) this.player.hp = this.player.maxHp;
+        }
+        return;
+      }
+    }
+  }
+}
+
+// ===================== 游戏主循环 =====================
+
+const world = new GameWorld();
+let lastTime = performance.now();
+
+function handleInput() {
+  if (world.gameState === 'title') {
+    if (wasJustPressed(' ')) {
+      world.gameState = 'playing';
+      world.showMessage('欢迎来到迷雾大陆！去找长老艾尔德吧。');
+    }
+    return;
+  }
+
+  if (world.gameState === 'gameover' || world.gameState === 'win') {
+    if (wasJustPressed(' ')) {
+      Object.assign(world, new GameWorld());
+      world.gameState = 'playing';
+      world.showMessage('新的冒险开始了！');
+    }
+    return;
+  }
+
+  if (world.gameState === 'dialogue') {
+    if (wasJustPressed(' ')) {
+      world.dialogue.index++;
+      if (world.dialogue.index >= world.dialogue.lines.length) {
+        world.dialogue = null;
+        world.gameState = 'playing';
+      }
+    }
+    if (wasJustPressed('q')) { world.dialogue = null; world.gameState = 'playing'; }
+    return;
+  }
+
+  if (world.gameState === 'shop') {
+    if (wasJustPressed('w') || wasJustPressed('arrowup')) {
+      world.shopCursor = Math.max(0, world.shopCursor - 1);
+    }
+    if (wasJustPressed('s') || wasJustPressed('arrowdown')) {
+      world.shopCursor = Math.min(world.shopNPC.shopItems.length - 1, world.shopCursor + 1);
+    }
+    if (wasJustPressed(' ')) {
+      const item = world.shopNPC.shopItems[world.shopCursor];
+      if (world.player.gold >= item.price) {
+        world.player.gold -= item.price;
+        if (item.type === 'weapon') {
+          world.player.atk += item.atk;
+          world.showMessage('装备了 ' + item.name + '! ATK+' + item.atk);
+        } else if (item.type === 'armor') {
+          world.player.def += item.def;
+          world.showMessage('装备了 ' + item.name + '! DEF+' + item.def);
+        } else {
+          world.player.addItem({ name: item.name, type: item.type, heal: item.heal });
+          world.showMessage('购买了 ' + item.name);
+        }
+      } else {
+        world.showMessage('金币不足！');
+      }
+    }
+    if (wasJustPressed('q') || wasJustPressed('e')) {
+      world.shopNPC = null;
+      world.gameState = 'playing';
+    }
+    return;
+  }
+
+  if (world.gameState === 'inventory') {
+    if (wasJustPressed('w') || wasJustPressed('arrowup')) {
+      world.invCursor = Math.max(0, world.invCursor - 1);
+    }
+    if (wasJustPressed('s') || wasJustPressed('arrowdown')) {
+      world.invCursor = Math.min(world.player.items.length - 1, world.invCursor + 1);
+    }
+    if (wasJustPressed(' ')) {
+      const item = world.player.items[world.invCursor];
+      if (item && item.type === 'potion' && item.count > 0) {
+        world.player.hp = Math.min(world.player.maxHp, world.player.hp + item.heal);
+        item.count--;
+        if (item.count <= 0) world.player.items.splice(world.invCursor, 1);
+        world.showMessage('使用了 ' + item.name + '! HP+' + item.heal);
+      }
+    }
+    if (wasJustPressed('q') || wasJustPressed('i')) {
+      world.gameState = 'playing';
+    }
+    return;
+  }
+
+  // 游戏中
+  if (wasJustPressed(' ')) {
+    if (!world.player.attacking) {
+      world.player.attacking = true;
+      world.player.attackTimer = 0.25;
+    }
+  }
+  if (wasJustPressed('e')) { world.interact(); }
+  if (wasJustPressed('i')) { world.gameState = 'inventory'; world.invCursor = 0; }
+  if (wasJustPressed('q')) { world.gameState = 'title'; }
+}
+
+function gameLoop() {
+  const now = performance.now();
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+
+  handleInput();
+  world.update(dt);
+  world.draw();
+  clearJustPressed();
+
+  requestAnimationFrame(gameLoop);
+}
+
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
